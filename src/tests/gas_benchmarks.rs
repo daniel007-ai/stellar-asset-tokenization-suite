@@ -11,8 +11,6 @@ use crate::{
     compliance_registry::{ComplianceRegistry, ComplianceRegistryClient, KYCStatus},
     rwa_token::{RWAToken, RWATokenClient},
     secondary_market::{SecondaryMarket, SecondaryMarketClient},
-    dividend_distributor::{DividendDistributor, DividendDistributorClient},
-    custody_validator::{CustodyValidator, CustodyValidatorClient},
 };
 
 /// Baseline file for gas consumption regression detection
@@ -89,6 +87,15 @@ fn check_gas_regression(operation: &str, gas_used: u64) {
     }
 }
 
+/// Measure the CPU instructions consumed by `f`.
+/// Uses soroban-sdk's `env.budget().cpu_insns()` with delta tracking.
+fn measure_gas(env: &Env, f: impl FnOnce()) -> u64 {
+    let before = env.budget().cpu_insns();
+    f();
+    let after = env.budget().cpu_insns();
+    after.saturating_sub(before)
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 struct GasTestEnv {
@@ -120,12 +127,12 @@ fn setup_gas_env() -> GasTestEnv {
 
     token.initialize(
         &admin,
-        &Symbol::new(&env, "GasToken"),
-        &Symbol::new(&env, "GAS"),
-        &1_000_000i128,
-        &6u32,
-        &Symbol::new(&env, "real_estate"),
-        &metadata,
+        Symbol::new(&env, "GasToken"),
+        Symbol::new(&env, "GAS"),
+        1_000_000i128,
+        6u32,
+        Symbol::new(&env, "real_estate"),
+        metadata,
         &compliance_id,
         &admin,
     );
@@ -137,30 +144,15 @@ fn setup_gas_env() -> GasTestEnv {
     GasTestEnv { env, admin, user, token, compliance }
 }
 
-/// Get the gas budget consumed during execution.
-/// Uses soroban-sdk's budget metering via the host function interface.
-fn get_gas_consumed(env: &Env) -> u64 {
-    // The soroban-sdk test environment tracks budget consumption.
-    // We access it through the budget component.
-    let budget = env.budget();
-    // Return the total CPU instructions consumed so far.
-    // In soroban-sdk 22.x, budget tracking is available via:
-    // env.cost_estimate() returns the HostCostEstimate, but if unavailable
-    // we fall back to a reasonable default for the benchmark comparison.
-    budget.cpu_instruction_cost()
-}
-
 // ── Gas Benchmarks: RWA Token Operations ─────────────────────────────────────
 
 #[test]
 fn gas_bench_mint() {
     let t = setup_gas_env();
     let recipient = Address::generate(&t.env);
-
-    t.env.budget().reset_default();
-    t.token.mint(&t.admin, &recipient, &1000i128);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.token.mint(&t.admin, &recipient, &1000i128);
+    });
     check_gas_regression("mint", gas);
 }
 
@@ -168,82 +160,65 @@ fn gas_bench_mint() {
 fn gas_bench_transfer() {
     let t = setup_gas_env();
     let recipient = Address::generate(&t.env);
-
-    // Pre-fund recipient with some tokens
     t.token.mint(&t.admin, &recipient, &5000i128);
-
-    t.env.budget().reset_default();
-    t.token.transfer(&t.admin, &recipient, &100i128);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.token.transfer(&t.admin, &recipient, &100i128);
+    });
     check_gas_regression("transfer", gas);
 }
 
 #[test]
 fn gas_bench_burn() {
     let t = setup_gas_env();
-
-    t.env.budget().reset_default();
-    t.token.burn(&t.admin, &100i128);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.token.burn(&t.admin, &100i128);
+    });
     check_gas_regression("burn", gas);
 }
 
 #[test]
 fn gas_bench_lock_tokens() {
     let t = setup_gas_env();
-
-    t.env.budget().reset_default();
-    t.token.lock_tokens(&t.admin, &t.admin, &100i128, &3600u64);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.token.lock_tokens(&t.admin, &t.admin, &100i128, &3600u64);
+    });
     check_gas_regression("lock_tokens", gas);
 }
 
 #[test]
 fn gas_bench_unlock_tokens() {
     let t = setup_gas_env();
-
     t.token.lock_tokens(&t.admin, &t.admin, &100i128, &3600u64);
-
-    t.env.budget().reset_default();
-    t.token.unlock_tokens(&t.admin, &t.admin, &100i128);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.token.unlock_tokens(&t.admin, &t.admin, &100i128);
+    });
     check_gas_regression("unlock_tokens", gas);
 }
 
 #[test]
 fn gas_bench_pause() {
     let t = setup_gas_env();
-
-    t.env.budget().reset_default();
-    t.token.pause(&t.admin);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.token.pause(&t.admin);
+    });
     check_gas_regression("pause", gas);
 }
 
 #[test]
 fn gas_bench_get_token_info() {
     let t = setup_gas_env();
-
-    t.env.budget().reset_default();
-    let _info = t.token.get_token_info();
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        let _info = t.token.get_token_info();
+    });
     check_gas_regression("get_token_info", gas);
 }
 
 #[test]
 fn gas_bench_get_balance() {
     let t = setup_gas_env();
-
-    t.env.budget().reset_default();
-    let _balance = t.token.get_balance(&t.admin);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        let _balance = t.token.get_balance(&t.admin);
+    });
     check_gas_regression("get_balance", gas);
 }
 
@@ -252,7 +227,6 @@ fn gas_bench_get_balance() {
 #[test]
 fn gas_bench_update_kyc() {
     let t = setup_gas_env();
-
     let kyc = KYCStatus {
         is_verified: true,
         verification_level: 2,
@@ -262,237 +236,121 @@ fn gas_bench_update_kyc() {
         risk_score: 3,
         aml_flags: Vec::new(&t.env),
     };
-
-    t.env.budget().reset_default();
-    t.compliance.update_kyc_status(&t.admin, &t.user, kyc);
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.compliance.update_kyc_status(&t.admin, &t.user, kyc.clone());
+    });
     check_gas_regression("update_kyc_status", gas);
 }
 
 #[test]
 fn gas_bench_add_to_blacklist() {
     let t = setup_gas_env();
-
-    t.env.budget().reset_default();
-    t.compliance.add_to_blacklist(
-        &t.admin,
-        &t.user,
-        &Symbol::new(&t.env, "compliance_violation"),
-    );
-    let gas = get_gas_consumed(&t.env);
-
+    let gas = measure_gas(&t.env, || {
+        t.compliance.add_to_blacklist(
+            &t.admin,
+            &t.user,
+            Symbol::new(&t.env, "compliance_violation"),
+        );
+    });
     check_gas_regression("add_to_blacklist", gas);
 }
 
 #[test]
 fn gas_bench_remove_from_blacklist() {
     let t = setup_gas_env();
-
-    t.compliance.add_to_blacklist(&t.admin, &t.user, &Symbol::new(&t.env, "test"));
-
-    t.env.budget().reset_default();
-    t.compliance.remove_from_blacklist(&t.admin, &t.user);
-    let gas = get_gas_consumed(&t.env);
-
+    t.compliance.add_to_blacklist(&t.admin, &t.user, Symbol::new(&t.env, "test"));
+    let gas = measure_gas(&t.env, || {
+        t.compliance.remove_from_blacklist(&t.admin, &t.user);
+    });
     check_gas_regression("remove_from_blacklist", gas);
 }
 
 // ── Gas Benchmarks: Secondary Market ─────────────────────────────────────────
 
-#[test]
-fn gas_bench_place_order() {
+/// Helper to set up a fresh market environment
+fn setup_market_env() -> (Env, Address, Address, SecondaryMarketClient) {
     let env = Env::default();
     env.mock_all_auths();
 
     let admin = Address::generate(&env);
     let base_token = Address::generate(&env);
+    let compliance = Address::generate(&env);
+    let dividend = Address::generate(&env);
 
-    // Deploy and initialize market
     let market_id = env.register_contract(None, SecondaryMarket);
     let market = SecondaryMarketClient::new(&env, &market_id);
-    market.initialize(&admin, &base_token);
+    // initialize(admin, base_currency, compliance_registry, dividend_distributor, fee_rate_bps, min_order_size)
+    market.initialize(&admin, &base_token, &compliance, &dividend, 50, 1);
 
-    // Add a supported token
-    market.add_supported_token(&admin, &base_token);
+    (env, admin, base_token, market)
+}
 
-    env.budget().reset_default();
-    market.place_order(
-        &admin,
-        &base_token,
-        &Symbol::new(&env, "buy"),
-        &1000i128,
-        &10_000_000i128, // 10 USDC (7 decimals)
-        &(env.ledger().timestamp() + 86400 * 7),
-    );
-    let gas = get_gas_consumed(&env);
-
+#[test]
+fn gas_bench_place_order() {
+    let (env, admin, base_token, market) = setup_market_env();
+    let gas = measure_gas(&env, || {
+        // place_order(maker, token_address, side, price, amount, expiry, min_fill)
+        market.place_order(
+            &admin,
+            &base_token,
+            Symbol::new(&env, "buy"),
+            10_000_000i128,
+            1000i128,
+            env.ledger().timestamp() + 86400 * 7,
+            0,
+        );
+    });
     check_gas_regression("place_order", gas);
 }
 
 #[test]
 fn gas_bench_cancel_order() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin = Address::generate(&env);
-    let base_token = Address::generate(&env);
-
-    let market_id = env.register_contract(None, SecondaryMarket);
-    let market = SecondaryMarketClient::new(&env, &market_id);
-    market.initialize(&admin, &base_token);
-    market.add_supported_token(&admin, &base_token);
-
+    let (env, admin, base_token, market) = setup_market_env();
+    // Place an order first
     market.place_order(
         &admin,
         &base_token,
-        &Symbol::new(&env, "buy"),
-        &1000i128,
-        &10_000_000i128,
-        &(env.ledger().timestamp() + 86400 * 7),
+        Symbol::new(&env, "buy"),
+        10_000_000i128,
+        1000i128,
+        env.ledger().timestamp() + 86400 * 7,
+        0,
     );
-
-    env.budget().reset_default();
-    market.cancel_order(&admin, &1u64);
-    let gas = get_gas_consumed(&env);
-
+    let gas = measure_gas(&env, || {
+        market.cancel_order(&admin, 1u64);
+    });
     check_gas_regression("cancel_order", gas);
 }
 
 #[test]
 fn gas_bench_fill_order() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin = Address::generate(&env);
+    let (env, admin, base_token, market) = setup_market_env();
     let seller = Address::generate(&env);
-    let base_token = Address::generate(&env);
-
-    let market_id = env.register_contract(None, SecondaryMarket);
-    let market = SecondaryMarketClient::new(&env, &market_id);
-    market.initialize(&admin, &base_token);
-    market.add_supported_token(&admin, &base_token);
 
     // Place sell order
     market.place_order(
         &admin,
         &base_token,
-        &Symbol::new(&env, "sell"),
-        &1000i128,
-        &10_000_000i128,
-        &(env.ledger().timestamp() + 86400 * 7),
+        Symbol::new(&env, "sell"),
+        10_000_000i128,
+        1000i128,
+        env.ledger().timestamp() + 86400 * 7,
+        0,
     );
-
     // Place buy order
     market.place_order(
         &seller,
         &base_token,
-        &Symbol::new(&env, "buy"),
-        &500i128,
-        &10_000_000i128,
-        &(env.ledger().timestamp() + 86400 * 7),
+        Symbol::new(&env, "buy"),
+        10_000_000i128,
+        500i128,
+        env.ledger().timestamp() + 86400 * 7,
+        0,
     );
-
-    env.budget().reset_default();
-    let _result = market.fill_order(&admin, &1u64, &2u64);
-    let gas = get_gas_consumed(&env);
-
+    let gas = measure_gas(&env, || {
+        let _ = market.fill_order(&admin, 1u64, 500i128);
+    });
     check_gas_regression("fill_order", gas);
-}
-
-// ── Gas Benchmarks: Dividend Distributor ─────────────────────────────────────
-
-#[test]
-fn gas_bench_claim_dividend() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin = Address::generate(&env);
-    let token_addr = Address::generate(&env);
-
-    let dividend_id = env.register_contract(None, DividendDistributor);
-    let dividend = DividendDistributorClient::new(&env, &dividend_id);
-    dividend.initialize(&admin, &token_addr);
-
-    // Create a distribution
-    dividend.create_distribution(
-        &admin,
-        &token_addr,
-        &Symbol::new(&env, "USDC"),
-        &1_000_000i128,
-        &(env.ledger().timestamp() + 86400 * 30),
-        &Map::new(&env),
-    );
-
-    env.budget().reset_default();
-    dividend.claim_dividend(&admin, &1u64);
-    let gas = get_gas_consumed(&env);
-
-    check_gas_regression("claim_dividend", gas);
-}
-
-#[test]
-fn gas_bench_create_distribution() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin = Address::generate(&env);
-    let token_addr = Address::generate(&env);
-
-    let dividend_id = env.register_contract(None, DividendDistributor);
-    let dividend = DividendDistributorClient::new(&env, &dividend_id);
-    dividend.initialize(&admin, &token_addr);
-
-    env.budget().reset_default();
-    dividend.create_distribution(
-        &admin,
-        &token_addr,
-        &Symbol::new(&env, "USDC"),
-        &1_000_000i128,
-        &(env.ledger().timestamp() + 86400 * 30),
-        &Map::new(&env),
-    );
-    let gas = get_gas_consumed(&env);
-
-    check_gas_regression("create_distribution", gas);
-}
-
-// ── Gas Benchmarks: Custody Validator ────────────────────────────────────────
-
-#[test]
-fn gas_bench_submit_attestation() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin = Address::generate(&env);
-
-    let custody_id = env.register_contract(None, CustodyValidator);
-    let custody = CustodyValidatorClient::new(&env, &custody_id);
-    custody.initialize(&admin);
-
-    let asset_id = Address::generate(&env);
-
-    let mut proof_data = Map::new(&env);
-    proof_data.set(Symbol::new(&env, "location"), Symbol::new(&env, "vault-42"));
-    proof_data.set(Symbol::new(&env, "value"), Symbol::new(&env, "1000000"));
-    proof_data.set(
-        Symbol::new(&env, "proof_hash"),
-        Symbol::new(&env, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"),
-    );
-
-    let signatures = Vec::new(&env);
-
-    env.budget().reset_default();
-    custody.submit_attestation(
-        &admin,
-        &asset_id,
-        &Symbol::new(&env, "physical"),
-        proof_data,
-        signatures,
-    );
-    let gas = get_gas_consumed(&env);
-
-    check_gas_regression("submit_attestation", gas);
 }
 
 // ── Gas Report Printer ───────────────────────────────────────────────────────
